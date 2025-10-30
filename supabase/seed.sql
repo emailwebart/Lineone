@@ -1,88 +1,77 @@
--- Lineone VOIP Operations - Seed Data
+-- Seed data for Lineone Operations Center
 
--- 1. Seed Currencies
+-- To clear data before re-seeding, uncomment and run the following lines:
+-- TRUNCATE TABLE public.sale_allocations, public.sales, public.minute_pools, public.purchases, public.clients, public.vendors, public.profiles RESTART IDENTITY CASCADE;
+-- DELETE FROM auth.users;
+
+-- 1. Seed Currencies (if not already present)
 INSERT INTO public.currencies (code, name) VALUES
 ('USD', 'United States Dollar'),
+('EUR', 'Euro'),
+('GBP', 'British Pound Sterling'),
 ('INR', 'Indian Rupee')
 ON CONFLICT (code) DO NOTHING;
 
 -- 2. Seed Vendors
--- Use a DO NOTHING on conflict to make seeding idempotent
-INSERT INTO public.vendors (id, name, contact_email, currency_code) VALUES
-('a8e7a0e1-2e29-4b31-9f79-28292851536b', 'Global Telco Inc.', 'procurement@globaltelco.com', 'USD'),
-('f3b4d6e8-2a7e-4c8d-8e6f-4a3b2c1d0f9e', 'VoIP Masters LLC', 'sales@voipmasters.com', 'USD')
-ON CONFLICT (name) DO NOTHING;
+-- Passwords are all 'password' for these test users.
+INSERT INTO public.vendors (id, name, currency_code, contact_email) VALUES
+('a8e7a0e1-2e29-4b31-9f79-28292851536b', 'Global Telco', 'USD', 'contact@globaltelco.com'),
+('3c27a361-a48b-4b95-a228-76342cb41c77', 'Minutes R Us', 'EUR', 'sales@minutesrus.com');
 
 -- 3. Seed Clients
-INSERT INTO public.clients (id, name, contact_email, billing_currency_code) VALUES
-('c1a2b3c4-d5e6-f7a8-b9c0-d1e2f3a4b5c6', 'ConnectAll Solutions', 'billing@connectall.com', 'USD'),
-('d2b3c4d5-e6f7-a8b9-c0d1-e2f3a4b5c6d7', 'India Call Services', 'accounts@indiacall.in', 'INR')
-ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.clients (id, name, billing_currency_code, contact_email) VALUES
+('d2a0a1f1-0b3a-4b0e-9b1a-8c7a6e5b4d3c', 'VoIP Solutions Inc.', 'USD', 'billing@voipsolutions.com'),
+('f5b2c1e1-1b0a-4a9e-8b6a-9c8b7e6d5c4b', 'Call Center Hub', 'USD', 'accounts@callcenterhub.com');
 
--- Note: User creation and profile seeding must be done after users are created in Supabase Auth.
--- Example (run this manually after creating a user):
--- INSERT INTO public.profiles (user_id, role) VALUES ('<user_id_from_auth>', 'admin');
+-- 4. Create dummy users and profiles
+-- Note: Replace with actual user IDs from your Supabase Auth dashboard after creating users.
+-- This part is illustrative. You need to create users in the Supabase UI
+-- and then create profile entries for them with the correct user_id.
 
--- 4. Seed Purchases
--- These will automatically create minute pools via the trigger.
--- Ensure we have a clean slate for purchases and dependent tables
-TRUNCATE public.purchases, public.minute_pools, public.sales, public.sale_allocations RESTART IDENTITY CASCADE;
+-- Example of how you would insert a profile for a user you created:
+-- INSERT INTO public.profiles (user_id, role) VALUES
+-- ('<user_id_for_admin_user>', 'admin'),
+-- ('<user_id_for_it_user>', 'it'),
+-- ('<user_id_for_viewer_user>', 'viewer');
 
--- Purchase 1 (Oldest)
+
+-- 5. Seed Purchases
+-- These will automatically create minute_pools via a trigger.
+-- The id column is now a valid UUID.
 INSERT INTO public.purchases (id, vendor_id, deal_date, minutes, rate_per_min, currency_code) VALUES
-('p-001', 'a8e7a0e1-2e29-4b31-9f79-28292851536b', '2024-07-20', 10000.0000, 0.010000, 'USD');
+('a4e1e2f1-6a8d-4b8a-9e1e-2c7b6a9c1d3f', 'a8e7a0e1-2e29-4b31-9f79-28292851536b', '2024-07-20', 10000, 0.0100, 'USD'),
+('b5e2e3f2-7b9e-4c9b-ae2f-3d8c7b0d2e4g', 'a8e7a0e1-2e29-4b31-9f79-28292851536b', '2024-07-22', 20000, 0.0095, 'USD'),
+('c6f3f4g3-8c0f-4d0c-bf3g-4e9d8c1e3f5h', '3c27a361-a48b-4b95-a228-76342cb41c77', '2024-07-21', 50000, 0.0085, 'EUR');
 
--- Purchase 2
-INSERT INTO public.purchases (id, vendor_id, deal_date, minutes, rate_per_min, currency_code) VALUES
-('p-002', 'f3b4d6e8-2a7e-4c8d-8e6f-4a3b2c1d0f9e', '2024-07-21', 5000.0000, 0.012000, 'USD');
-
--- Purchase 3
-INSERT INTO public.purchases (id, vendor_id, deal_date, minutes, rate_per_min, currency_code) VALUES
-('p-003', 'a8e7a0e1-2e29-4b31-9f79-28292851536b', '2024-07-21', 20000.0000, 0.009500, 'USD');
-
--- 5. Seed Sales & Allocations (MANUAL for demonstration)
--- The application will do this automatically via the 'allocate-sale' edge function.
--- This section demonstrates the expected state after allocation.
-
--- Sale 1: Partially depletes the first pool
+-- 6. Seed Sales
+-- These will trigger the allocation process via a trigger that calls an edge function.
+-- The id column is now a valid UUID.
 INSERT INTO public.sales (id, client_id, deal_date, minutes, rate_per_min, currency_code) VALUES
-('s-001', 'c1a2b3c4-d5e6-f7a8-b9c0-d1e2f3a4b5c6', '2024-07-22', 8000.0000, 0.020000, 'USD');
--- Allocation for Sale 1
-INSERT INTO public.sale_allocations (sale_id, pool_id, minutes_allocated)
-SELECT 's-001', id, 8000.0000 FROM public.minute_pools WHERE purchase_id = 'p-001';
-
--- Sale 2: Depletes the rest of pool 1 and part of pool 2 (cross-pool split)
-INSERT INTO public.sales (id, client_id, deal_date, minutes, rate_per_min, currency_code) VALUES
-('s-002', 'c1a2b3c4-d5e6-f7a8-b9c0-d1e2f3a4b5c6', '2024-07-23', 5000.0000, 0.021000, 'USD');
--- Allocations for Sale 2
--- 2000 minutes from pool 1 (remaining)
-INSERT INTO public.sale_allocations (sale_id, pool_id, minutes_allocated)
-SELECT 's-002', id, 2000.0000 FROM public.minute_pools WHERE purchase_id = 'p-001';
--- 3000 minutes from pool 2
-INSERT INTO public.sale_allocations (sale_id, pool_id, minutes_allocated)
-SELECT 's-002', id, 3000.0000 FROM public.minute_pools WHERE purchase_id = 'p-002';
-
--- Sale 3: For the INR client
-INSERT INTO public.sales (id, client_id, deal_date, minutes, rate_per_min, currency_code) VALUES
-('s-003', 'd2b3c4d5-e6f7-a8b9-c0d1-e2f3a4b5c6d7', '2024-07-23', 1000.0000, 1.800000, 'INR');
--- Allocation for Sale 3 (from what's left of pool 2)
-INSERT INTO public.sale_allocations (sale_id, pool_id, minutes_allocated)
-SELECT 's-003', id, 1000.0000 FROM public.minute_pools WHERE purchase_id = 'p-002';
-
--- Sale 4: Consumes rest of pool 2 and part of pool 3
-INSERT INTO public.sales (id, client_id, deal_date, minutes, rate_per_min, currency_code) VALUES
-('s-004', 'c1a2b3c4-d5e6-f7a8-b9c0-d1e2f3a4b5c6', '2024-07-24', 11000.0000, 0.019000, 'USD');
--- Allocations for Sale 4
--- 1000 minutes from pool 2 (remaining)
-INSERT INTO public.sale_allocations (sale_id, pool_id, minutes_allocated)
-SELECT 's-004', id, 1000.0000 FROM public.minute_pools WHERE purchase_id = 'p-002';
--- 10000 minutes from pool 3
-INSERT INTO public.sale_allocations (sale_id, pool_id, minutes_allocated)
-SELECT 's-004', id, 10000.0000 FROM public.minute_pools WHERE purchase_id = 'p-003';
+('d7g4g5h4-9d1g-4e1d-cg4h-5f0e9d2f4g6i', 'd2a0a1f1-0b3a-4b0e-9b1a-8c7a6e5b4d3c', '2024-07-23', 12000, 0.0250, 'USD'),
+('e8h5h6i5-0e2h-4f2e-dh5i-6g1f0e3g5h7j', 'f5b2c1e1-1b0a-4a9e-8b6a-9c8b7e6d5c4b', '2024-07-24', 5000, 0.0280, 'USD');
 
 
--- 6. Seed FX Rates
+-- Note on Allocations:
+-- The 'sale_allocations' table is populated automatically by the 'handle_sale_allocation' trigger
+-- which is invoked after a new row is inserted into the 'sales' table.
+-- The trigger calls the 'allocate-sale' Edge Function to perform the FIFO allocation logic.
+-- You do not need to seed this table manually.
+
+-- Note on FX Rates:
+-- The application assumes a native currency of USD. For transactions in other currencies,
+-- it will require FX rates to be present in the `fx_rates` table for accurate PnL reporting in the native currency.
+-- Example:
 INSERT INTO public.fx_rates (rate_date, from_code, to_code, rate) VALUES
-('2024-07-23', 'USD', 'INR', 83.50000000),
-('2024-07-24', 'USD', 'INR', 83.55000000)
+('2024-07-21', 'EUR', 'USD', 1.08)
 ON CONFLICT (rate_date, from_code, to_code) DO NOTHING;
+
+-- Log that seeding is complete
+INSERT INTO public.event_log (action, meta) VALUES ('seed_script_completed', '{"timestamp": "' || now() || '"}');
+
+-- Example of how to manually test the sale allocation function if needed
+-- SELECT net.http_post(
+--     url:='https://<your-project-ref>.supabase.co/functions/v1/allocate-sale',
+--     headers:='{"Authorization": "Bearer <your-service-role-key>", "Content-Type": "application/json"}'::jsonb,
+--     body:=('{"sale_id": "' || 'e8h5h6i5-0e2h-4f2e-dh5i-6g1f0e3g5h7j' || '"}')::jsonb
+-- );
+
