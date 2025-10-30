@@ -2,14 +2,16 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
-import { VendorFormValues, ClientFormValues, PurchaseFormValues, SaleFormValues } from "@/lib/types";
+import { VendorFormValues, ClientFormValues, PurchaseFormValues, SaleFormValues, PublicEntryFormValues } from "@/lib/types";
 
 // Generic delete function
-async function deleteById(tableName: string, id: string, path: string) {
+async function deleteById(tableName: string, id: string, paths: string[]) {
     const supabase = createClient();
     const { error } = await supabase.from(tableName).delete().eq("id", id);
-    if (error) return { error: `Failed to delete ${tableName}: ${error.message}` };
-    revalidatePath(path);
+    if (error) return { error: `Failed to delete from ${tableName}: ${error.message}` };
+    
+    paths.forEach(path => revalidatePath(path));
+
     return { success: `${tableName} deleted successfully.` };
 }
 
@@ -19,11 +21,12 @@ export async function saveVendor(data: VendorFormValues) {
     const { error } = await supabase.from("vendors").upsert(data);
     if (error) return { error: `Failed to save vendor: ${error.message}` };
     revalidatePath("/vendors");
+    revalidatePath("/transactions");
     return { success: "Vendor saved successfully." };
 }
 
 export async function deleteVendor(id: string) {
-    return deleteById("vendors", id, "/vendors");
+    return deleteById("vendors", id, ["/vendors"]);
 }
 
 
@@ -33,11 +36,12 @@ export async function saveClient(data: ClientFormValues) {
     const { error } = await supabase.from("clients").upsert(data);
     if (error) return { error: `Failed to save client: ${error.message}` };
     revalidatePath("/clients");
+    revalidatePath("/transactions");
     return { success: "Client saved successfully." };
 }
 
 export async function deleteClient(id: string) {
-    return deleteById("clients", id, "/clients");
+    return deleteById("clients", id, ["/clients"]);
 }
 
 // Purchase Actions
@@ -58,11 +62,12 @@ export async function savePurchase(data: PurchaseFormValues) {
         return { error: `Failed to save purchase: ${error.message}` };
     }
     revalidatePath("/purchases");
+    revalidatePath("/transactions");
     return { success: "Purchase saved successfully." };
 }
 
 export async function deletePurchase(id: string) {
-    return deleteById("purchases", id, "/purchases");
+    return deleteById("purchases", id, ["/purchases", "/transactions"]);
 }
 
 // Sale Actions
@@ -98,9 +103,35 @@ export async function saveSale(data: SaleFormValues) {
     }
 
     revalidatePath("/sales");
+    revalidatePath("/transactions");
     return { success: `Sale saved successfully. ID: ${newSale.id}` };
 }
 
 export async function deleteSale(id: string) {
-    return deleteById("sales", id, "/sales");
+    return deleteById("sales", id, ["/sales", "/transactions"]);
+}
+
+// Public Entry Action
+export async function savePublicEntry(data: PublicEntryFormValues) {
+    if (data.transaction_type === 'purchase') {
+        const purchaseData: PurchaseFormValues = {
+            vendor_id: data.business_partner_id,
+            deal_date: data.deal_date,
+            minutes: data.minutes,
+            rate_per_min: data.rate_per_min,
+            notes: data.notes
+        }
+        return savePurchase(purchaseData);
+    } else if (data.transaction_type === 'sale') {
+        const saleData: SaleFormValues = {
+            client_id: data.business_partner_id,
+            deal_date: data.deal_date,
+            minutes: data.minutes,
+            rate_per_min: data.rate_per_min,
+            notes: data.notes
+        }
+        return saveSale(saleData);
+    }
+
+    return { error: 'Invalid transaction type' };
 }

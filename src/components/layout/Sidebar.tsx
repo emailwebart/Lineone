@@ -11,6 +11,7 @@ import {
   FileText,
   Settings,
   Package,
+  ArrowRightLeft
 } from "lucide-react";
 import {
   Tooltip,
@@ -23,6 +24,7 @@ import type { UserRole } from "@/lib/types";
 
 const navItems = [
     { href: "/dashboard", icon: Home, label: "Dashboard", roles: ['admin', 'it', 'viewer'] },
+    { href: "/transactions", icon: ArrowRightLeft, label: "Transactions", roles: ['admin', 'it', 'viewer'] },
     { href: "/vendors", icon: Building, label: "Vendors", roles: ['admin', 'it', 'viewer'] },
     { href: "/clients", icon: Users, label: "Clients", roles: ['admin', 'it', 'viewer'] },
     { href: "/purchases", icon: ShoppingCart, label: "Purchases", roles: ['admin', 'it', 'viewer'] },
@@ -54,7 +56,8 @@ export default function Sidebar({ userRole }: { userRole: UserRole }) {
                   href={href}
                   className={cn(
                     "flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground md:h-8 md:w-8",
-                    pathname === href && "bg-accent text-accent-foreground"
+                    pathname.startsWith(href) && href !== '/dashboard' && "bg-accent text-accent-foreground",
+                    pathname === href && href === '/dashboard' && "bg-accent text-accent-foreground"
                   )}
                 >
                   <Icon className="h-5 w-5" />

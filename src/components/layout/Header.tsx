@@ -9,6 +9,7 @@ import {
   Settings,
   PanelLeft,
   Package,
+  ArrowRightLeft,
 } from "lucide-react";
 import {
   Sheet,
@@ -44,6 +45,10 @@ export default async function Header() {
             <Link href="/dashboard" className="flex items-center gap-4 px-2.5 text-muted-foreground hover:text-foreground">
               <Home className="h-5 w-5" />
               Dashboard
+            </Link>
+             <Link href="/transactions" className="flex items-center gap-4 px-2.5 text-muted-foreground hover:text-foreground">
+              <ArrowRightLeft className="h-5 w-5" />
+              Transactions
             </Link>
             <Link href="/vendors" className="flex items-center gap-4 px-2.5 text-muted-foreground hover:text-foreground">
               <Building className="h-5 w-5" />

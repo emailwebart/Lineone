@@ -2,6 +2,7 @@ import type { Database } from './database.types.ts';
 import { z } from 'zod';
 
 export type Tables<T extends keyof Database['public']['Tables']> = Database['public']['Tables'][T]['Row'];
+export type Views<T extends keyof Database['public']['Views']> = Database['public']['Views'][T]['Row'];
 export type Enums<T extends keyof Database['public']['Enums']> = Database['public']['Enums'][T];
 
 export type Vendor = Tables<'vendors'>;
@@ -13,8 +14,12 @@ export type SaleAllocation = Tables<'sale_allocations'>;
 export type MinutePool = Tables<'minute_pools'>;
 export type Currency = Tables<'currencies'>;
 
-export type DailySummary = Database['public']['Views']['daily_summary']['Row'];
-export type DailyGrossProfit = Database['public']['Views']['daily_gross_profit']['Row'];
+export type DailySummary = Views<'daily_summary'>;
+export type DailyGrossProfit = Views<'daily_gross_profit'>;
+export type VendorPnl = Views<'vendor_pnl'>;
+export type ClientPnl = Views<'client_pnl'>;
+export type CombinedTransaction = Views<'all_transactions'>;
+
 
 export type UserRole = Enums<'user_role'>;
 
@@ -82,3 +87,13 @@ export const SaleFormSchema = z.object({
     notes: z.string().optional(),
 });
 export type SaleFormValues = z.infer<typeof SaleFormSchema>;
+
+export const PublicEntryFormSchema = z.object({
+    transaction_type: z.enum(['purchase', 'sale']),
+    business_partner_id: z.string({ required_error: "Please select a business partner." }),
+    deal_date: z.date({ required_error: "Please select a date." }),
+    minutes: z.coerce.number().min(1, "Minutes must be greater than 0."),
+    rate_per_min: z.coerce.number().min(0, "Rate must be a positive number."),
+    notes: z.string().optional(),
+});
+export type PublicEntryFormValues = z.infer<typeof PublicEntryFormSchema>;

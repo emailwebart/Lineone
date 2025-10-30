@@ -13,13 +13,13 @@ export async function middleware(req: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
 
-  const publicUrls = ['/login']
+  const publicUrls = ['/login', '/entry']
 
   if (!user && !publicUrls.includes(req.nextUrl.pathname)) {
     return NextResponse.redirect(new URL('/login', req.url))
   }
   
-  if (user && publicUrls.includes(req.nextUrl.pathname)) {
+  if (user && req.nextUrl.pathname === '/login') {
     return NextResponse.redirect(new URL('/dashboard', req.url))
   }
 

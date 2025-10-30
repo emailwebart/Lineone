@@ -1,3 +1,4 @@
+
 -- ============================================================
 -- Lineone Ops - Complete Schema + RLS + Idempotent Seed
 -- Safe to re-run (idempotent)
@@ -119,25 +120,6 @@ create table if not exists public.event_log (
   meta jsonb
 );
 
--- Function and trigger to create a profile for a new user.
-create or replace function public.handle_new_user()
-returns trigger
-language plpgsql
-security definer set search_path = public
-as $$
-begin
-  insert into public.profiles (user_id, role)
-  values (new.id, 'viewer');
-  return new;
-end;
-$$;
-
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute procedure public.handle_new_user();
-
-
 -- Natural uniqueness for idempotent seeds
 do $$
 begin
@@ -179,6 +161,24 @@ begin
   where user_id = auth.uid();
   return out_role;
 end$$;
+
+-- Create a profile for new users
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+as $$
+begin
+  insert into public.profiles (user_id, role)
+  values (new.id, 'viewer');
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.handle_new_user();
 
 -- Idempotent: create minute pool after purchase (skip if exists)
 create or replace function public.create_minute_pool_on_purchase()
@@ -233,7 +233,7 @@ for each row execute function public.handle_sale_allocation();
 -- =========================
 -- Reporting Views
 -- =========================
-drop view if exists public.vendor_pnl;
+drop view if exists public.vendor_pnl cascade;
 create view public.vendor_pnl as
 select
   p.vendor_id,
@@ -246,7 +246,7 @@ from public.purchases p
 join public.vendors v on v.id = p.vendor_id
 group by p.vendor_id, v.name, date(p.deal_date);
 
-drop view if exists public.client_pnl;
+drop view if exists public.client_pnl cascade;
 create view public.client_pnl as
 select
   s.client_id,
@@ -259,8 +259,8 @@ from public.sales s
 join public.clients c on c.id = s.client_id
 group by s.client_id, c.name, date(s.deal_date);
 
-drop view if exists public.daily_gross_profit;
-create or replace view public.daily_gross_profit as
+drop view if exists public.daily_gross_profit cascade;
+create view public.daily_gross_profit as
 with ds as (
   select
     s.id as sale_id,
@@ -295,8 +295,8 @@ from calc
 group by date(deal_date)
 order by day desc;
 
-drop view if exists public.daily_summary;
-create or replace view public.daily_summary as
+drop view if exists public.daily_summary cascade;
+create view public.daily_summary as
 with sales_summary as (
   select
     date(deal_date) as day,
@@ -331,6 +331,34 @@ from sales_summary ss
 full outer join purchases_summary ps on ps.day = ss.day
 order by day desc;
 
+drop view if exists public.all_transactions cascade;
+create view public.all_transactions as
+select
+  id,
+  deal_date,
+  'Purchase'::text as type,
+  vendor_id as partner_id,
+  (select name from public.vendors where id = vendor_id) as partner_name,
+  minutes,
+  rate_per_min,
+  amount,
+  currency_code,
+  notes
+from public.purchases
+union all
+select
+  id,
+  deal_date,
+  'Sale'::text as type,
+  client_id as partner_id,
+  (select name from public.clients where id = client_id) as partner_name,
+  minutes,
+  rate_per_min,
+  amount,
+  currency_code,
+  notes
+from public.sales;
+
 -- =========================
 -- Row Level Security (RLS)
 -- =========================
@@ -345,136 +373,90 @@ alter table public.sale_allocations enable row level security;
 alter table public.attachments enable row level security;
 
 -- PROFILES
-drop policy if exists "Allow authenticated users to view their own profile" on public.profiles;
-create policy "Allow authenticated users to view their own profile" on public.profiles
+drop policy if exists "Allow authenticated user to read their own profile" on public.profiles;
+create policy "Allow authenticated user to read their own profile" on public.profiles
 for select using (auth.uid() = user_id);
 
-drop policy if exists "Admins can view all profiles" on public.profiles;
-create policy "Admins can view all profiles" on public.profiles
-for select using (public.get_user_role() = 'admin');
-
-drop policy if exists "Admins can insert profiles" on public.profiles;
-create policy "Admins can insert profiles" on public.profiles
-for insert with check (public.get_user_role() = 'admin');
-
-drop policy if exists "Admins can update profiles" on public.profiles;
-create policy "Admins can update profiles" on public.profiles
-for update using (public.get_user_role() = 'admin');
+drop policy if exists "Allow admin to manage profiles" on public.profiles;
+create policy "Allow admin to manage profiles" on public.profiles
+for all using (public.get_user_role() = 'admin');
 
 
--- VENDORS
-drop policy if exists "Allow read access to all authenticated users" on public.vendors;
-create policy "Allow read access to all authenticated users" on public.vendors
+-- VENDORS, CLIENTS, PURCHASES, SALES (Standard CRUD based on role)
+drop policy if exists "Allow all authenticated users to read" on public.vendors;
+create policy "Allow all authenticated users to read" on public.vendors
 for select using (public.get_user_role() in ('admin','it','viewer'));
 
-drop policy if exists "Admins and IT can create vendors" on public.vendors;
-create policy "Admins and IT can create vendors" on public.vendors
+drop policy if exists "Allow admin/it to create" on public.vendors;
+create policy "Allow admin/it to create" on public.vendors
 for insert with check (public.get_user_role() in ('admin','it'));
 
-drop policy if exists "Admins and IT can update vendors" on public.vendors;
-create policy "Admins and IT can update vendors" on public.vendors
+drop policy if exists "Allow admin/it to update" on public.vendors;
+create policy "Allow admin/it to update" on public.vendors
 for update using (public.get_user_role() in ('admin','it'));
 
-drop policy if exists "Admins and IT can delete vendors" on public.vendors;
-create policy "Admins and IT can delete vendors" on public.vendors
+drop policy if exists "Allow admin/it to delete" on public.vendors;
+create policy "Allow admin/it to delete" on public.vendors
 for delete using (public.get_user_role() in ('admin','it'));
 
+-- Repeat for clients
+drop policy if exists "Allow all authenticated users to read" on public.clients;
+create policy "Allow all authenticated users to read" on public.clients
+for select using (public.get_user_role() in ('admin','it','viewer'));
+drop policy if exists "Allow admin/it to create" on public.clients;
+create policy "Allow admin/it to create" on public.clients for insert with check (public.get_user_role() in ('admin','it'));
+drop policy if exists "Allow admin/it to update" on public.clients;
+create policy "Allow admin/it to update" on public.clients for update using (public.get_user_role() in ('admin','it'));
+drop policy if exists "Allow admin/it to delete" on public.clients;
+create policy "Allow admin/it to delete" on public.clients for delete using (public.get_user_role() in ('admin','it'));
 
--- CLIENTS
-drop policy if exists "Allow read access to all authenticated users" on public.clients;
-create policy "Allow read access to all authenticated users" on public.clients
+-- Repeat for purchases
+drop policy if exists "Allow all authenticated users to read" on public.purchases;
+create policy "Allow all authenticated users to read" on public.purchases for select using (public.get_user_role() in ('admin','it','viewer'));
+drop policy if exists "Allow admin/it to create" on public.purchases;
+create policy "Allow admin/it to create" on public.purchases for insert with check (public.get_user_role() in ('admin','it'));
+drop policy if exists "Allow admin/it to update" on public.purchases;
+create policy "Allow admin/it to update" on public.purchases for update using (public.get_user_role() in ('admin','it'));
+drop policy if exists "Allow admin/it to delete" on public.purchases;
+create policy "Allow admin/it to delete" on public.purchases for delete using (public.get_user_role() in ('admin','it'));
+
+-- Repeat for sales
+drop policy if exists "Allow all authenticated users to read" on public.sales;
+create policy "Allow all authenticated users to read" on public.sales for select using (public.get_user_role() in ('admin','it','viewer'));
+drop policy if exists "Allow admin/it to create" on public.sales;
+create policy "Allow admin/it to create" on public.sales for insert with check (public.get_user_role() in ('admin','it'));
+drop policy if exists "Allow admin/it to update" on public.sales;
+create policy "Allow admin/it to update" on public.sales for update using (public.get_user_role() in ('admin','it'));
+drop policy if exists "Allow admin/it to delete" on public.sales;
+create policy "Allow admin/it to delete" on public.sales for delete using (public.get_user_role() in ('admin','it'));
+
+
+-- MINUTE POOLS & ALLOCATIONS (read-only in app, writes handled by triggers/functions)
+drop policy if exists "Allow all authenticated users to read" on public.minute_pools;
+create policy "Allow all authenticated users to read" on public.minute_pools
 for select using (public.get_user_role() in ('admin','it','viewer'));
 
-drop policy if exists "Admins and IT can create clients" on public.clients;
-create policy "Admins and IT can create clients" on public.clients
-for insert with check (public.get_user_role() in ('admin','it'));
-
-drop policy if exists "Admins and IT can update clients" on public.clients;
-create policy "Admins and IT can update clients" on public.clients
-for update using (public.get_user_role() in ('admin','it'));
-
-drop policy if exists "Admins and IT can delete clients" on public.clients;
-create policy "Admins and IT can delete clients" on public.clients
-for delete using (public.get_user_role() in ('admin','it'));
-
-
--- PURCHASES
-drop policy if exists "Allow read access to all authenticated users" on public.purchases;
-create policy "Allow read access to all authenticated users" on public.purchases
-for select using (public.get_user_role() in ('admin','it','viewer'));
-
-drop policy if exists "Admins and IT can create purchases" on public.purchases;
-create policy "Admins and IT can create purchases" on public.purchases
-for insert with check (public.get_user_role() in ('admin','it'));
-
-drop policy if exists "Admins and IT can delete purchases" on public.purchases;
-create policy "Admins and IT can delete purchases" on public.purchases
-for delete using (public.get_user_role() in ('admin','it'));
-
-
--- SALES
-drop policy if exists "Allow read access to all authenticated users" on public.sales;
-create policy "Allow read access to all authenticated users" on public.sales
-for select using (public.get_user_role() in ('admin','it','viewer'));
-
-drop policy if exists "Admins and IT can create sales" on public.sales;
-create policy "Admins and IT can create sales" on public.sales
-for insert with check (public.get_user_role() in ('admin','it'));
-
-drop policy if exists "Admins and IT can delete sales" on public.sales;
-create policy "Admins and IT can delete sales" on public.sales
-for delete using (public.get_user_role() in ('admin','it'));
-
-
--- MINUTE POOLS (read-only in app)
-drop policy if exists "Allow read access to all authenticated users" on public.minute_pools;
-create policy "Allow read access to all authenticated users" on public.minute_pools
-for select using (public.get_user_role() in ('admin','it','viewer'));
-
-
--- SALE ALLOCATIONS (read-only in app)
-drop policy if exists "Allow read access to all authenticated users" on public.sale_allocations;
-create policy "Allow read access to all authenticated users" on public.sale_allocations
+drop policy if exists "Allow all authenticated users to read" on public.sale_allocations;
+create policy "Allow all authenticated users to read" on public.sale_allocations
 for select using (public.get_user_role() in ('admin','it','viewer'));
 
 
 -- ATTACHMENTS
-drop policy if exists "Allow read access to all authenticated users" on public.attachments;
-create policy "Allow read access to all authenticated users" on public.attachments
+drop policy if exists "Allow all authenticated users to read" on public.attachments;
+create policy "Allow all authenticated users to read" on public.attachments
 for select using (public.get_user_role() in ('admin','it','viewer'));
 
-drop policy if exists "Admins and IT can create attachments" on public.attachments;
-create policy "Admins and IT can create attachments" on public.attachments
+drop policy if exists "Allow admin/it to create" on public.attachments;
+create policy "Allow admin/it to create" on public.attachments
 for insert with check (public.get_user_role() in ('admin','it'));
 
-drop policy if exists "Admins and IT can delete attachments" on public.attachments;
-create policy "Admins and IT can delete attachments" on public.attachments
+drop policy if exists "Allow admin/it to update" on public.attachments;
+create policy "Allow admin/it to update" on public.attachments
+for update using (public.get_user_role() in ('admin','it'));
+
+drop policy if exists "Allow admin/it to delete" on public.attachments;
+create policy "Allow admin/it to delete" on public.attachments
 for delete using (public.get_user_role() in ('admin','it'));
-
-
--- =========================
--- Storage Policies
--- =========================
--- These policies are best managed in the Supabase Dashboard under Storage -> Policies
--- This section is left here for documentation purposes.
---
--- Example Policies:
---
--- CREATE POLICY "Allow read access to authenticated users"
--- ON storage.objects FOR SELECT
--- USING ( bucket_id = 'lineone-ops' AND auth.role() = 'authenticated' );
---
--- CREATE POLICY "Allow insert for admins and IT"
--- ON storage.objects FOR INSERT
--- WITH CHECK ( bucket_id = 'lineone-ops' AND get_user_role() IN ('admin', 'it') );
---
--- CREATE POLICY "Allow updates for admins and IT"
--- ON storage.objects FOR UPDATE
--- USING ( bucket_id = 'lineone-ops' AND get_user_role() IN ('admin', 'it') );
---
--- CREATE POLICY "Allow deletes for admins and IT"
--- ON storage.objects FOR DELETE
--- USING ( bucket_id = 'lineone-ops' AND get_user_role() IN ('admin', 'it') );
 
 
 -- =========================
@@ -486,24 +468,23 @@ insert into public.currencies (code, name) values
   ('USD','United States Dollar'),
   ('EUR','Euro'),
   ('INR','Indian Rupee')
-on conflict (code) do update set name = excluded.name;
+on conflict (code) do nothing;
 
 -- Vendors
 insert into public.vendors (name, contact_email, currency_code) values
   ('VOIP International','contact@voip-intl.com','USD'),
   ('Global Tel','sales@globaltel.com','EUR'),
   ('Asia Connect','support@asiaconnect.net','INR')
-on conflict (name) do update set contact_email = excluded.contact_email, currency_code = excluded.currency_code;
+on conflict (name) do nothing;
 
 -- Clients
 insert into public.clients (name, contact_email, billing_currency_code) values
   ('Enterprise Connect','billing@enterpriseconnect.com','USD'),
   ('Innovate Solutions','accounts@innovatesolutions.com','USD'),
   ('Startup Hub','payments@startuphub.io','INR')
-on conflict (name) do update set contact_email = excluded.contact_email, billing_currency_code = excluded.billing_currency_code;
+on conflict (name) do nothing;
 
-
--- Purchases (name -> id lookup; prevent dup via natural constraint)
+-- Purchases (name → id lookup; prevent dup via natural constraint)
 with p as (
   select * from (values
     ('VOIP International'::text, date '2024-07-20', 10000.00::numeric, 0.0100::numeric, 'USD'::text, 'Standard morning purchase.'),
@@ -517,7 +498,7 @@ from p
 join public.vendors v on v.name = p.vendor_name
 on conflict on constraint purchases_natural_uniq do nothing;
 
--- Sales (name -> id lookup; prevent dup via natural constraint)
+-- Sales (name → id lookup; prevent dup via natural constraint)
 with s as (
   select * from (values
     ('Enterprise Connect'::text, date '2024-07-26',  5000.00::numeric, 0.0250::numeric, 'USD'::text, 'Initial sale to new enterprise client.'),
