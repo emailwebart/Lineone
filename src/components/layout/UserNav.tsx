@@ -12,6 +12,13 @@ import {
 import { createClient } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
+import {
+    Tooltip,
+    TooltipContent,
+    TooltipProvider,
+    TooltipTrigger,
+  } from "@/components/ui/tooltip"
+
 
 export default function UserNav({ user }: { user: User | null }) {
   
@@ -77,10 +84,3 @@ export default function UserNav({ user }: { user: User | null }) {
     </DropdownMenu>
   );
 }
-
-import {
-    Tooltip,
-    TooltipContent,
-    TooltipProvider,
-    TooltipTrigger,
-  } from "@/components/ui/tooltip"

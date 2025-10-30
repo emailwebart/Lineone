@@ -1,6 +1,7 @@
-import { createServerClient, type CookieOptions } from '@supabase/auth-helpers-nextjs'
-import { type NextRequest, type NextResponse } from 'next/server'
-import type { Database } from '@/lib/database.types'
+import { createServerClient } from '@supabase/ssr';
+import { type NextRequest, type NextResponse } from 'next/server';
+import type { Database } from '@/lib/database.types';
+import type { CookieOptions } from '@supabase/ssr';
 
 export const createClient = (req: NextRequest, res: NextResponse) => {
   return createServerClient<Database>(
@@ -9,35 +10,33 @@ export const createClient = (req: NextRequest, res: NextResponse) => {
     {
       cookies: {
         get(name: string) {
-          return req.cookies.get(name)?.value
+          return req.cookies.get(name)?.value;
         },
         set(name: string, value: string, options: CookieOptions) {
           req.cookies.set({
             name,
             value,
             ...options,
-          })
-          const response = res
-          response.cookies.set({
+          });
+          res.cookies.set({
             name,
             value,
             ...options,
-          })
+          });
         },
         remove(name: string, options: CookieOptions) {
           req.cookies.set({
             name,
             value: '',
             ...options,
-          })
-          const response = res
-          response.cookies.set({
+          });
+          res.cookies.set({
             name,
             value: '',
             ...options,
-          })
+          });
         },
       },
     }
-  )
-}
+  );
+};
