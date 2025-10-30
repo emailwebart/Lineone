@@ -1,357 +1,331 @@
--- supabase/migrations/YYYYMMDDHHMMSS_initial_schema.sql
+-- Create custom types if they don't exist
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'user_role') THEN
+        CREATE TYPE public.user_role AS ENUM ('admin', 'it', 'viewer');
+    END IF;
+END$$;
 
--- 1. Create Enums
-create type public.user_role as enum ('admin', 'it', 'viewer');
-create type public.attachment_entity as enum ('purchase', 'sale');
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'attachment_entity') THEN
+        CREATE TYPE public.attachment_entity AS ENUM ('purchase', 'sale');
+    END IF;
+END$$;
 
--- 2. Create Tables
--- Currencies (no dependencies)
-create table public.currencies (
-    code text primary key,
-    name text not null
+-- Create currencies table
+CREATE TABLE IF NOT EXISTS public.currencies (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL
 );
-comment on table public.currencies is 'Stores currency codes and names.';
+ALTER TABLE public.currencies ENABLE ROW LEVEL SECURITY;
 
--- Vendors
-create table public.vendors (
-    id uuid primary key default gen_random_uuid(),
-    name text not null,
-    contact_email text,
-    currency_code text not null references public.currencies(code),
-    created_at timestamptz not null default now()
+-- Create vendors table
+CREATE TABLE IF NOT EXISTS public.vendors (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL,
+    contact_email TEXT,
+    currency_code TEXT NOT NULL REFERENCES public.currencies(code),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-comment on table public.vendors is 'Telecommunication vendors providing VOIP minutes.';
+ALTER TABLE public.vendors ENABLE ROW LEVEL SECURITY;
 
--- Clients
-create table public.clients (
-    id uuid primary key default gen_random_uuid(),
-    name text not null,
-    contact_email text,
-    billing_currency_code text not null references public.currencies(code),
-    created_at timestamptz not null default now()
+-- Create clients table
+CREATE TABLE IF NOT EXISTS public.clients (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL,
+    contact_email TEXT,
+    billing_currency_code TEXT NOT NULL REFERENCES public.currencies(code),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-comment on table public.clients is 'Clients to whom VOIP minutes are sold.';
+ALTER TABLE public.clients ENABLE ROW LEVEL SECURITY;
 
--- User Profiles
-create table public.profiles (
-    user_id uuid primary key references auth.users(id) on delete cascade,
-    role public.user_role not null default 'viewer',
-    created_at timestamptz not null default now()
+-- Create purchases table
+CREATE TABLE IF NOT EXISTS public.purchases (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    vendor_id UUID NOT NULL REFERENCES public.vendors(id),
+    deal_date DATE NOT NULL,
+    minutes NUMERIC(12, 0) NOT NULL,
+    rate_per_min NUMERIC(10, 6) NOT NULL,
+    currency_code TEXT NOT NULL DEFAULT 'USD' REFERENCES public.currencies(code),
+    amount NUMERIC(12, 2) GENERATED ALWAYS AS (minutes * rate_per_min) STORED,
+    notes TEXT,
+    created_by UUID REFERENCES auth.users(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-comment on table public.profiles is 'Stores user-specific data and role.';
+ALTER TABLE public.purchases ENABLE ROW LEVEL SECURITY;
 
--- Purchases
-create table public.purchases (
-    id uuid primary key default gen_random_uuid(),
-    vendor_id uuid not null references public.vendors(id),
-    deal_date date not null,
-    minutes numeric(12, 2) not null,
-    rate_per_min numeric(10, 6) not null,
-    currency_code text not null default 'USD' references public.currencies(code),
-    amount numeric(12, 2) generated always as (minutes * rate_per_min) stored,
-    notes text,
-    created_by uuid references auth.users(id),
-    created_at timestamptz not null default now()
+-- Create minute_pools table
+CREATE TABLE IF NOT EXISTS public.minute_pools (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    purchase_id UUID NOT NULL UNIQUE REFERENCES public.purchases(id),
+    vendor_id UUID NOT NULL REFERENCES public.vendors(id),
+    minutes_purchased NUMERIC(12, 0) NOT NULL,
+    minutes_remaining NUMERIC(12, 0) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-comment on table public.purchases is 'Records of VOIP minute purchases from vendors.';
+ALTER TABLE public.minute_pools ENABLE ROW LEVEL SECURITY;
 
--- Minute Pools (populated by a trigger on `purchases`)
-create table public.minute_pools (
-    id uuid primary key default gen_random_uuid(),
-    purchase_id uuid not null unique references public.purchases(id) on delete cascade,
-    vendor_id uuid not null references public.vendors(id),
-    minutes_purchased numeric(12, 2) not null,
-    minutes_remaining numeric(12, 2) not null,
-    created_at timestamptz not null default now()
+-- Create sales table
+CREATE TABLE IF NOT EXISTS public.sales (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    client_id UUID NOT NULL REFERENCES public.clients(id),
+    deal_date DATE NOT NULL,
+    minutes NUMERIC(12, 0) NOT NULL,
+    rate_per_min NUMERIC(10, 6) NOT NULL,
+    currency_code TEXT NOT NULL DEFAULT 'USD' REFERENCES public.currencies(code),
+    amount NUMERIC(12, 2) GENERATED ALWAYS AS (minutes * rate_per_min) STORED,
+    notes TEXT,
+    created_by UUID REFERENCES auth.users(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-comment on table public.minute_pools is 'Inventory of available minutes from each purchase.';
-create index idx_minute_pools_oldest on public.minute_pools (created_at asc) where minutes_remaining > 0;
+ALTER TABLE public.sales ENABLE ROW LEVEL SECURITY;
 
--- Sales
-create table public.sales (
-    id uuid primary key default gen_random_uuid(),
-    client_id uuid not null references public.clients(id),
-    deal_date date not null,
-    minutes numeric(12, 2) not null,
-    rate_per_min numeric(10, 6) not null,
-    currency_code text not null default 'USD' references public.currencies(code),
-    amount numeric(12, 2) generated always as (minutes * rate_per_min) stored,
-    notes text,
-    created_by uuid references auth.users(id),
-    created_at timestamptz not null default now()
+-- Create sale_allocations table
+CREATE TABLE IF NOT EXISTS public.sale_allocations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sale_id UUID NOT NULL REFERENCES public.sales(id) ON DELETE CASCADE,
+    pool_id UUID NOT NULL REFERENCES public.minute_pools(id),
+    minutes_allocated NUMERIC(12, 0) NOT NULL
 );
-comment on table public.sales is 'Records of VOIP minute sales to clients.';
+ALTER TABLE public.sale_allocations ENABLE ROW LEVEL SECURITY;
 
--- Sale Allocations (populated by an Edge Function)
-create table public.sale_allocations (
-    id uuid primary key default gen_random_uuid(),
-    sale_id uuid not null references public.sales(id) on delete cascade,
-    pool_id uuid not null references public.minute_pools(id),
-    minutes_allocated numeric(12, 2) not null
+-- Create profiles table
+CREATE TABLE IF NOT EXISTS public.profiles (
+    user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    role public.user_role NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-comment on table public.sale_allocations is 'Links sales to the specific minute pools they draw from (FIFO).';
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
--- Attachments
-create table public.attachments (
-    id uuid primary key default gen_random_uuid(),
-    entity_type public.attachment_entity not null,
-    entity_id uuid not null,
-    storage_key text not null,
-    uploaded_by uuid references auth.users(id),
-    uploaded_at timestamptz not null default now()
+-- Create attachments table
+CREATE TABLE IF NOT EXISTS public.attachments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    entity_type public.attachment_entity NOT NULL,
+    entity_id UUID NOT NULL,
+    storage_key TEXT NOT NULL,
+    uploaded_by UUID REFERENCES auth.users(id),
+    uploaded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-comment on table public.attachments is 'Stores references to files in Supabase Storage.';
+ALTER TABLE public.attachments ENABLE ROW LEVEL SECURITY;
 
--- Event Log
-create table public.event_log (
-    id bigint generated by default as identity primary key,
-    actor uuid references auth.users(id),
-    action text not null,
-    entity_type text,
-    entity_id uuid,
-    meta jsonb,
-    created_at timestamptz not null default now()
+-- Create event_log table
+CREATE TABLE IF NOT EXISTS public.event_log (
+    id BIGSERIAL PRIMARY KEY,
+    action TEXT NOT NULL,
+    entity_type TEXT,
+    entity_id UUID,
+    actor UUID REFERENCES auth.users(id),
+    meta JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-comment on table public.event_log is 'Audit trail for significant actions in the system.';
+ALTER TABLE public.event_log ENABLE ROW LEVEL SECURITY;
+
+-- Create fx_rates table for currency conversion
+CREATE TABLE IF NOT EXISTS public.fx_rates (
+    rate_date DATE NOT NULL,
+    from_code TEXT NOT NULL REFERENCES public.currencies(code),
+    to_code TEXT NOT NULL REFERENCES public.currencies(code),
+    rate NUMERIC(16, 8) NOT NULL,
+    PRIMARY KEY (rate_date, from_code, to_code)
+);
+ALTER TABLE public.fx_rates ENABLE ROW LEVEL SECURITY;
+
+
+-- VIEWS --
+
+-- Daily Summary View
+CREATE OR REPLACE VIEW public.daily_summary AS
+SELECT
+    p.deal_date::date AS day,
+    SUM(p.minutes) AS minutes_purchased,
+    (SELECT COUNT(DISTINCT vendor_id) FROM purchases WHERE deal_date = p.deal_date) AS vendors_used,
+    SUM(s.minutes) AS minutes_sold,
+    (SELECT COUNT(DISTINCT client_id) FROM sales WHERE deal_date = p.deal_date) AS clients_served,
+    SUM(s.amount) AS revenue_native,
+    SUM(sa.minutes_allocated * p_alloc.rate_per_min) AS total_cogs_native
+FROM
+    purchases p
+LEFT JOIN sales s ON p.deal_date = s.deal_date
+LEFT JOIN sale_allocations sa ON s.id = sa.sale_id
+LEFT JOIN minute_pools mp ON sa.pool_id = mp.id
+LEFT JOIN purchases p_alloc ON mp.purchase_id = p_alloc.id
+GROUP BY
+    p.deal_date
+ORDER BY day DESC;
+
+
+-- Daily Gross Profit View (with currency conversion to USD)
+CREATE OR REPLACE VIEW public.daily_gross_profit AS
+WITH daily_sales_converted AS (
+    SELECT
+        s.deal_date::date AS day,
+        SUM(
+            s.amount * COALESCE(fx.rate, 1.0)
+        ) AS revenue
+    FROM sales s
+    LEFT JOIN fx_rates fx ON fx.rate_date = s.deal_date AND fx.from_code = s.currency_code AND fx.to_code = 'USD'
+    GROUP BY s.deal_date
+),
+daily_cogs_converted AS (
+    SELECT
+        s.deal_date::date AS day,
+        SUM(
+            sa.minutes_allocated * p.rate_per_min * COALESCE(fx.rate, 1.0)
+        ) AS cogs
+    FROM sale_allocations sa
+    JOIN sales s ON sa.sale_id = s.id
+    JOIN minute_pools mp ON sa.pool_id = mp.id
+    JOIN purchases p ON mp.purchase_id = p.id
+    LEFT JOIN fx_rates fx ON fx.rate_date = p.deal_date AND fx.from_code = p.currency_code AND fx.to_code = 'USD'
+    GROUP BY s.deal_date
+)
+SELECT
+    ds.day,
+    ds.revenue,
+    dc.cogs,
+    (ds.revenue - dc.cogs) as gross_profit
+FROM daily_sales_converted ds
+JOIN daily_cogs_converted dc ON ds.day = dc.day;
+
+
+-- Vendor PnL View
+CREATE OR REPLACE VIEW public.vendor_pnl AS
+SELECT
+    p.deal_date::date AS day,
+    v.id AS vendor_id,
+    v.name,
+    SUM(p.minutes) AS minutes_bought,
+    AVG(p.rate_per_min) AS avg_cost_per_min,
+    SUM(p.amount) AS total_cost
+FROM purchases p
+JOIN vendors v ON p.vendor_id = v.id
+GROUP BY p.deal_date, v.id, v.name;
+
+
+-- Client PnL View
+CREATE OR REPLACE VIEW public.client_pnl AS
+SELECT
+    s.deal_date::date AS day,
+    c.id AS client_id,
+    c.name,
+    SUM(s.minutes) AS minutes_sold,
+    AVG(s.rate_per_min) AS avg_sell_rate,
+    SUM(s.amount) AS revenue
+FROM sales s
+JOIN clients c ON s.client_id = c.id
+GROUP BY s.deal_date, c.id, c.name;
+
+
+-- Helper function to get user role
+CREATE OR REPLACE FUNCTION public.get_user_role()
+RETURNS public.user_role
+LANGUAGE sql
+SECURITY DEFINER
+AS $$
+    SELECT role FROM public.profiles WHERE user_id = auth.uid();
+$$;
+
+
+-- TRIGGERS --
+
+-- Trigger function to create a minute pool after a purchase is inserted
+CREATE OR REPLACE FUNCTION public.create_minute_pool_on_purchase()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    INSERT INTO public.minute_pools (purchase_id, vendor_id, minutes_purchased, minutes_remaining, created_at)
+    VALUES (NEW.id, NEW.vendor_id, NEW.minutes, NEW.minutes, NEW.created_at);
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS on_purchase_insert_create_pool ON public.purchases;
+CREATE TRIGGER on_purchase_insert_create_pool
+AFTER INSERT ON public.purchases
+FOR EACH ROW EXECUTE FUNCTION public.create_minute_pool_on_purchase();
+
+
+-- Trigger function to handle minute allocation from pools
+CREATE OR REPLACE FUNCTION public.handle_sale_allocation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    UPDATE public.minute_pools
+    SET minutes_remaining = minutes_remaining - NEW.minutes_allocated
+    WHERE id = NEW.pool_id;
+
+    -- Check if we've overallocated from the pool
+    IF (SELECT minutes_remaining FROM public.minute_pools WHERE id = NEW.pool_id) < 0 THEN
+        RAISE EXCEPTION 'Insufficient minutes in pool %', NEW.pool_id;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS on_sale_allocation_insert ON public.sale_allocations;
+CREATE TRIGGER on_sale_allocation_insert
+BEFORE INSERT ON public.sale_allocations
+FOR EACH ROW EXECUTE FUNCTION public.handle_sale_allocation();
+
+
+-- RLS POLICIES --
+
+-- Currencies
+CREATE POLICY "Allow all access to currencies" ON public.currencies FOR ALL USING (true);
 
 -- FX Rates
-create table public.fx_rates (
-    rate_date date not null,
-    from_code text not null references public.currencies(code),
-    to_code text not null references public.currencies(code),
-    rate numeric(16, 8) not null,
-    primary key (rate_date, from_code, to_code)
-);
-comment on table public.fx_rates is 'Stores daily foreign exchange rates against USD.';
+CREATE POLICY "Allow all access to fx_rates" ON public.fx_rates FOR ALL USING (true);
 
+-- Profiles
+CREATE POLICY "Users can view their own profile" ON public.profiles FOR SELECT USING (auth.uid() = user_id);
+CREATE POLICY "Admins can manage all profiles" ON public.profiles FOR ALL USING (get_user_role() = 'admin');
 
--- 3. Create Functions and Triggers
--- Function to create a user profile when a new user signs up in Auth
-create or replace function public.handle_new_user()
-returns trigger as $$
-begin
-  insert into public.profiles (user_id, role)
-  values (new.id, 'viewer');
-  return new;
-end;
-$$ language plpgsql security definer;
+-- Vendors
+CREATE POLICY "Allow all read access to vendors" ON public.vendors FOR SELECT USING (true);
+CREATE POLICY "Admins and IT can create/update vendors" ON public.vendors FOR INSERT WITH CHECK (get_user_role() IN ('admin', 'it'));
+CREATE POLICY "Admins and IT can update vendors" ON public.vendors FOR UPDATE USING (get_user_role() IN ('admin', 'it'));
 
--- Trigger to call the function on new user creation
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute procedure public.handle_new_user();
+-- Clients
+CREATE POLICY "Allow all read access to clients" ON public.clients FOR SELECT USING (true);
+CREATE POLICY "Admins and IT can create/update clients" ON public.clients FOR INSERT WITH CHECK (get_user_role() IN ('admin', 'it'));
+CREATE POLICY "Admins and IT can update clients" ON public.clients FOR UPDATE USING (get_user_role() IN ('admin', 'it'));
 
--- Function to create a minute pool after a purchase is inserted
-create or replace function public.create_minute_pool_on_purchase()
-returns trigger as $$
-begin
-  insert into public.minute_pools (purchase_id, vendor_id, minutes_purchased, minutes_remaining, created_at)
-  values (new.id, new.vendor_id, new.minutes, new.minutes, new.created_at);
-  return new;
-end;
-$$ language plpgsql;
+-- Purchases
+CREATE POLICY "Allow all read access to purchases" ON public.purchases FOR SELECT USING (true);
+CREATE POLICY "Admins and IT can create purchases" ON public.purchases FOR INSERT WITH CHECK (get_user_role() IN ('admin', 'it'));
+CREATE POLICY "Admins can update purchases" ON public.purchases FOR UPDATE USING (get_user_role() = 'admin');
 
--- Trigger to call the function after a purchase
-create trigger after_purchase_insert
-  after insert on public.purchases
-  for each row execute procedure public.create_minute_pool_on_purchase();
+-- Sales
+CREATE POLICY "Allow all read access to sales" ON public.sales FOR SELECT USING (true);
+CREATEPOLICY "Admins and IT can create sales" ON public.sales FOR INSERT WITH CHECK (get_user_role() IN ('admin', 'it'));
+CREATE POLICY "Admins can update sales" ON public.sales FOR UPDATE USING (get_user_role() = 'admin');
 
--- Function to decrement minute pool on sale allocation
-create or replace function public.handle_sale_allocation()
-returns trigger as $$
-begin
-  update public.minute_pools
-  set minutes_remaining = minutes_remaining - new.minutes_allocated
-  where id = new.pool_id;
-  
-  -- Check for insufficient funds
-  if not found then
-    raise exception 'Pool ID % not found', new.pool_id;
-  end if;
-  
-  if (select minutes_remaining from public.minute_pools where id = new.pool_id) < 0 then
-    raise exception 'Insufficient minutes in pool %', new.pool_id;
-  end if;
+-- Minute Pools
+CREATE POLICY "Allow all read access to minute_pools" ON public.minute_pools FOR SELECT USING (true);
+-- Write access is handled by triggers and functions.
 
-  return new;
-end;
-$$ language plpgsql;
+-- Sale Allocations
+CREATE POLICY "Allow all read access to sale_allocations" ON public.sale_allocations FOR SELECT USING (true);
+-- Write access is handled by edge function and trigger.
 
--- Trigger for sale allocations
-create trigger before_sale_allocation_insert
-  before insert on public.sale_allocations
-  for each row execute procedure public.handle_sale_allocation();
+-- Event Log
+CREATE POLICY "Admins can view event log" ON public.event_log FOR SELECT USING (get_user_role() = 'admin');
 
--- Function to get a user's role
-create or replace function public.get_user_role()
-returns public.user_role as $$
-declare
-    user_role public.user_role;
-begin
-    select role into user_role from public.profiles where user_id = auth.uid();
-    return user_role;
-end;
-$$ language plpgsql security definer;
+-- Attachments & Supabase Storage
+CREATE POLICY "Allow read access to attachments" ON public.attachments FOR SELECT USING (true);
+CREATE POLICY "Users can upload attachments" ON public.attachments FOR INSERT WITH CHECK (auth.uid() IS NOT NULL);
 
--- 4. Create Views for Reporting
--- View for daily summary
-create or replace view public.daily_summary as
-select
-    s.day,
-    s.minutes_sold,
-    s.clients_served,
-    p.minutes_purchased,
-    p.vendors_used,
-    coalesce(fx.rate, 1.0) * s.revenue as revenue_native,
-    0.0 as total_cogs_native -- COGS will be calculated in a separate view
-from
-    (select
-        date(deal_date) as day,
-        sum(minutes) as minutes_sold,
-        count(distinct client_id) as clients_served,
-        sum(amount) as revenue
-    from public.sales group by day) s
-left join
-    (select
-        date(deal_date) as day,
-        sum(minutes) as minutes_purchased,
-        count(distinct vendor_id) as vendors_used
-    from public.purchases group by day) p on s.day = p.day
-left join
-    public.fx_rates fx on fx.rate_date = s.day and fx.from_code = 'USD' and fx.to_code = 'USD'; -- Assuming native is USD
+CREATE POLICY "Allow logged-in users to view files" ON storage.objects FOR SELECT USING ( auth.role() = 'authenticated' );
+CREATE POLICY "Allow logged-in users to upload files" ON storage.objects FOR INSERT WITH CHECK ( auth.role() = 'authenticated' );
+CREATE POLICY "Allow admins to update/delete files" ON storage.objects FOR UPDATE USING ( get_user_role() = 'admin' );
+CREATE POLICY "Allow admins to delete files" ON storage.objects FOR DELETE USING ( get_user_role() = 'admin' );
 
--- View for Client PnL
-create or replace view public.client_pnl as
-select
-    date(s.deal_date) as day,
-    c.id as client_id,
-    c.name,
-    sum(s.minutes) as minutes_sold,
-    sum(s.amount) as revenue,
-    sum(s.amount) / sum(s.minutes) as avg_sell_rate
-from public.sales s
-join public.clients c on s.client_id = c.id
-group by day, c.id, c.name;
-
--- View for Vendor PnL
-create or replace view public.vendor_pnl as
-select
-    date(p.deal_date) as day,
-    v.id as vendor_id,
-    v.name,
-    sum(p.minutes) as minutes_bought,
-    sum(p.amount) as total_cost,
-    sum(p.amount) / sum(p.minutes) as avg_cost_per_min
-from public.purchases p
-join public.vendors v on p.vendor_id = v.id
-group by day, v.id, v.name;
-
-
--- View for daily gross profit
-create or replace view public.daily_gross_profit as
-with sale_costs as (
-  select
-    s.id as sale_id,
-    s.deal_date,
-    sa.minutes_allocated,
-    p.rate_per_min as cost_rate,
-    p.currency_code as cost_currency,
-    (sa.minutes_allocated * p.rate_per_min) as cost_of_sale
-  from public.sales s
-  join public.sale_allocations sa on s.id = sa.sale_id
-  join public.minute_pools mp on sa.pool_id = mp.id
-  join public.purchases p on mp.purchase_id = p.id
-)
-select
-  date(s.deal_date) as day,
-  sum(s.amount) as revenue,
-  sum(sc.cost_of_sale) as cogs,
-  sum(s.amount) - sum(sc.cost_of_sale) as gross_profit
-from public.sales s
-left join sale_costs sc on s.id = sc.sale_id
-group by date(s.deal_date)
-order by day;
-
-
--- 5. Enable Row Level Security (RLS)
-alter table public.profiles enable row level security;
-alter table public.vendors enable row level security;
-alter table public.clients enable row level security;
-alter table public.purchases enable row level security;
-alter table public.sales enable row level security;
-alter table public.sale_allocations enable row level security;
-alter table public.minute_pools enable row level security;
-alter table public.attachments enable row level security;
-alter table public.event_log enable row level security;
-alter table public.fx_rates enable row level security;
-
--- 6. Define RLS Policies
--- Profiles: Users can see their own profile. Admins can see all.
-drop policy if exists "Allow individual user read access" on public.profiles;
-create policy "Allow individual user read access" on public.profiles for select
-using (auth.uid() = user_id);
-
-drop policy if exists "Allow admin read access" on public.profiles;
-create policy "Allow admin read access" on public.profiles for select
-to authenticated
-using (public.get_user_role() = 'admin');
-
--- General Read Access: Authenticated users can read most business data.
-drop policy if exists "Allow read access to all authenticated users" on public.vendors;
-create policy "Allow read access to all authenticated users" on public.vendors for select to authenticated using (true);
-
-drop policy if exists "Allow read access to all authenticated users" on public.clients;
-create policy "Allow read access to all authenticated users" on public.clients for select to authenticated using (true);
-
-drop policy if exists "Allow read access to all authenticated users" on public.purchases;
-create policy "Allow read access to all authenticated users" on public.purchases for select to authenticated using (true);
-
-drop policy if exists "Allow read access to all authenticated users" on public.sales;
-create policy "Allow read access to all authenticated users" on public.sales for select to authenticated using (true);
-
-drop policy if exists "Allow read access to all authenticated users" on public.sale_allocations;
-create policy "Allow read access to all authenticated users" on public.sale_allocations for select to authenticated using (true);
-
-drop policy if exists "Allow read access to all authenticated users" on public.minute_pools;
-create policy "Allow read access to all authenticated users" on public.minute_pools for select to authenticated using (true);
-
-drop policy if exists "Allow read access to all authenticated users" on public.attachments;
-create policy "Allow read access to all authenticated users" on public.attachments for select to authenticated using (true);
-
-drop policy if exists "Allow read access to all authenticated users" on public.event_log;
-create policy "Allow read access to all authenticated users" on public.event_log for select to authenticated using (true);
-
-drop policy if exists "Allow read access to all authenticated users" on public.fx_rates;
-create policy "Allow read access to all authenticated users" on public.fx_rates for select to authenticated using (true);
-
-
--- Write Access: Only 'admin' and 'it' roles can insert, update, delete.
-create policy "Allow write access to admin and IT" on public.vendors for all
-using (public.get_user_role() in ('admin', 'it'))
-with check (public.get_user_role() in ('admin', 'it'));
-
-create policy "Allow write access to admin and IT" on public.clients for all
-using (public.get_user_role() in ('admin', 'it'))
-with check (public.get_user_role() in ('admin', 'it'));
-
-create policy "Allow write access to admin and IT" on public.purchases for all
-using (public.get_user_role() in ('admin', 'it'))
-with check (public.get_user_role() in ('admin', 'it'));
-
-create policy "Allow write access to admin and IT" on public.sales for all
-using (public.get_user_role() in ('admin', 'it'))
-with check (public.get_user_role() in ('admin', 'it'));
-
-
--- RLS for Storage
--- Allow authenticated users to view files
-create policy "Allow read access to authenticated users" on storage.objects for select
-using ( auth.role() = 'authenticated' );
-
--- Allow 'admin' or 'it' to upload files
-create policy "Allow write access to admin and IT" on storage.objects for insert
-with check ( bucket_id = 'lineone-ops' and public.get_user_role() in ('admin', 'it') );
-
--- Allow 'admin' or 'it' to update/delete files
-create policy "Allow update/delete to admin and IT" on storage.objects for update
-using ( bucket_id = 'lineone-ops' and public.get_user_role() in ('admin', 'it') );
+-- Views
+CREATE POLICY "Allow all read access to views" ON public.daily_summary FOR SELECT USING (true);
+CREATE POLICY "Allow all read access to views" ON public.daily_gross_profit FOR SELECT USING (true);
+CREATE POLICY "Allow all read access to views" ON public.vendor_pnl FOR SELECT USING (true);
+CREATE POLICY "Allow all read access to views" ON public.client_pnl FOR SELECT USING (true);
