@@ -148,12 +148,27 @@ create index if not exists idx_sales_client on public.sales (client_id);
 -- =========================
 -- Functions & Triggers
 -- =========================
+create or replace function public.get_user_role()
+returns public.user_role
+language plpgsql
+security definer
+as $$
+declare out_role public.user_role;
+begin
+  -- Switch to security definer so we can read the profiles table
+  set role postgres;
+  select role into out_role
+  from public.profiles
+  where user_id = auth.uid();
+  reset role;
+  return out_role;
+end$$;
 
 -- Function to create a profile for a new user
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
-security definer set search_path = public
+security definer
 as $$
 begin
   insert into public.profiles (user_id, role)
@@ -162,25 +177,12 @@ begin
 end;
 $$;
 
--- Trigger to run the function after a new user is created
+-- Trigger to call the function when a new user is added to auth.users
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
-
-create or replace function public.get_user_role()
-returns public.user_role
-language plpgsql
-security definer
-as $$
-declare out_role public.user_role;
-begin
-  select role into out_role
-  from public.profiles
-  where user_id = auth.uid();
-  return out_role;
-end$$;
 
 -- Idempotent: create minute pool after purchase (skip if exists)
 create or replace function public.create_minute_pool_on_purchase()
@@ -378,6 +380,10 @@ drop policy if exists vendors_update on public.vendors;
 create policy vendors_update on public.vendors
 for update using (public.get_user_role() in ('admin','it'));
 
+drop policy if exists vendors_delete on public.vendors;
+create policy vendors_delete on public.vendors
+for delete using (public.get_user_role() in ('admin','it'));
+
 
 -- CLIENTS
 drop policy if exists clients_select on public.clients;
@@ -392,6 +398,10 @@ drop policy if exists clients_update on public.clients;
 create policy clients_update on public.clients
 for update using (public.get_user_role() in ('admin','it'));
 
+drop policy if exists clients_delete on public.clients;
+create policy clients_delete on public.clients
+for delete using (public.get_user_role() in ('admin','it'));
+
 
 -- PURCHASES
 drop policy if exists purchases_select on public.purchases;
@@ -402,9 +412,9 @@ drop policy if exists purchases_insert on public.purchases;
 create policy purchases_insert on public.purchases
 for insert with check (public.get_user_role() in ('admin','it'));
 
-drop policy if exists purchases_update on public.purchases;
-create policy purchases_update on public.purchases
-for update using (public.get_user_role() in ('admin','it'));
+drop policy if exists purchases_delete on public.purchases;
+create policy purchases_delete on public.purchases
+for delete using (public.get_user_role() in ('admin','it'));
 
 
 -- SALES
@@ -416,9 +426,9 @@ drop policy if exists sales_insert on public.sales;
 create policy sales_insert on public.sales
 for insert with check (public.get_user_role() in ('admin','it'));
 
-drop policy if exists sales_update on public.sales;
-create policy sales_update on public.sales
-for update using (public.get_user_role() in ('admin','it'));
+drop policy if exists sales_delete on public.sales;
+create policy sales_delete on public.sales
+for delete using (public.get_user_role() in ('admin','it'));
 
 
 -- MINUTE POOLS (read-only in app)
@@ -442,23 +452,26 @@ drop policy if exists attachments_insert on public.attachments;
 create policy attachments_insert on public.attachments
 for insert with check (public.get_user_role() in ('admin','it'));
 
-drop policy if exists attachments_update on public.attachments;
-create policy attachments_update on public.attachments
-for update using (public.get_user_role() in ('admin','it'));
+drop policy if exists attachments_delete on public.attachments;
+create policy attachments_delete on public.attachments
+for delete using (public.get_user_role() in ('admin','it'));
+
 
 -- =========================
 -- Storage policies
 -- =========================
 -- NOTE: Requires a private bucket named 'lineone-ops' in Supabase Storage.
-grant all on table storage.objects to postgres with grant option;
+set role supabase_storage_admin;
 
 drop policy if exists lineone_read on storage.objects;
 create policy lineone_read
 on storage.objects for select
-using (bucket_id = 'lineone-ops' and public.get_user_role() in ('admin','it','viewer'));
+using (bucket_id = 'lineone-ops');
 
 drop policy if exists lineone_write on storage.objects;
 create policy lineone_write
 on storage.objects for all
 using (bucket_id = 'lineone-ops' and public.get_user_role() in ('admin','it'))
 with check (bucket_id = 'lineone-ops' and public.get_user_role() in ('admin','it'));
+
+reset role;
