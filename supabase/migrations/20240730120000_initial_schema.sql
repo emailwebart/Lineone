@@ -155,34 +155,11 @@ security definer
 as $$
 declare out_role public.user_role;
 begin
-  -- Switch to security definer so we can read the profiles table
-  set role postgres;
   select role into out_role
   from public.profiles
   where user_id = auth.uid();
-  reset role;
   return out_role;
 end$$;
-
--- Function to create a profile for a new user
-create or replace function public.handle_new_user()
-returns trigger
-language plpgsql
-security definer
-as $$
-begin
-  insert into public.profiles (user_id, role)
-  values (new.id, 'viewer');
-  return new;
-end;
-$$;
-
--- Trigger to call the function when a new user is added to auth.users
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute function public.handle_new_user();
-
 
 -- Idempotent: create minute pool after purchase (skip if exists)
 create or replace function public.create_minute_pool_on_purchase()
@@ -233,6 +210,23 @@ drop trigger if exists trg_allocation_deplete on public.sale_allocations;
 create trigger trg_allocation_deplete
 before insert on public.sale_allocations
 for each row execute function public.handle_sale_allocation();
+
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+  insert into public.profiles (user_id, role)
+  values (new.id, 'viewer');
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.handle_new_user();
 
 -- =========================
 -- Reporting Views
@@ -350,128 +344,109 @@ alter table public.sale_allocations enable row level security;
 alter table public.attachments enable row level security;
 
 -- PROFILES
-drop policy if exists profiles_self_view on public.profiles;
-create policy profiles_self_view on public.profiles
+drop policy if exists "Allow authenticated users to read their own profile" on public.profiles;
+create policy "Allow authenticated users to read their own profile" on public.profiles
 for select using (auth.uid() = user_id);
 
-drop policy if exists profiles_admin_view on public.profiles;
-create policy profiles_admin_view on public.profiles
-for select using (public.get_user_role() = 'admin');
+drop policy if exists "Allow admin users to manage all profiles" on public.profiles;
+create policy "Allow admin users to manage all profiles" on public.profiles
+for all using (get_user_role() = 'admin') with check (get_user_role() = 'admin');
 
-drop policy if exists profiles_admin_insert on public.profiles;
-create policy profiles_admin_insert on public.profiles
-for insert with check (public.get_user_role() = 'admin');
+-- VENDORS, CLIENTS, PURCHASES, SALES (Standard CRUD)
+create or replace function setup_entity_policies(entity_name text)
+returns void as $$
+begin
+  execute format('
+    drop policy if exists "Allow all users to view %1$s" on public.%1$s;
+    create policy "Allow all users to view %1$s"
+    on public.%1$s for select
+    using ( get_user_role() in (''admin'', ''it'', ''viewer'') );
 
-drop policy if exists profiles_admin_update on public.profiles;
-create policy profiles_admin_update on public.profiles
-for update using (public.get_user_role() = 'admin');
+    drop policy if exists "Allow admin/it to insert %1$s" on public.%1$s;
+    create policy "Allow admin/it to insert %1$s"
+    on public.%1$s for insert
+    with check ( get_user_role() in (''admin'', ''it'') );
 
+    drop policy if exists "Allow admin/it to update %1$s" on public.%1$s;
+    create policy "Allow admin/it to update %1$s"
+    on public.%1$s for update
+    using ( get_user_role() in (''admin'', ''it'') );
 
--- VENDORS
-drop policy if exists vendors_select on public.vendors;
-create policy vendors_select on public.vendors
-for select using (public.get_user_role() in ('admin','it','viewer'));
+    drop policy if exists "Allow admin/it to delete %1$s" on public.%1$s;
+    create policy "Allow admin/it to delete %1$s"
+    on public.%1$s for delete
+    using ( get_user_role() in (''admin'', ''it'') );
+  ', entity_name);
+end;
+$$ language plpgsql;
 
-drop policy if exists vendors_insert on public.vendors;
-create policy vendors_insert on public.vendors
-for insert with check (public.get_user_role() in ('admin','it'));
+select setup_entity_policies('vendors');
+select setup_entity_policies('clients');
+select setup_entity_policies('purchases');
+select setup_entity_policies('sales');
+select setup_entity_policies('attachments');
 
-drop policy if exists vendors_update on public.vendors;
-create policy vendors_update on public.vendors
-for update using (public.get_user_role() in ('admin','it'));
+-- READ-ONLY for viewers
+create or replace function setup_readonly_policies(entity_name text)
+returns void as $$
+begin
+  execute format('
+    drop policy if exists "Allow all users to view %1$s" on public.%1$s;
+    create policy "Allow all users to view %1$s"
+    on public.%1$s for select
+    using ( get_user_role() in (''admin'', ''it'', ''viewer'') );
+  ', entity_name);
+end;
+$$ language plpgsql;
 
-drop policy if exists vendors_delete on public.vendors;
-create policy vendors_delete on public.vendors
-for delete using (public.get_user_role() in ('admin','it'));
-
-
--- CLIENTS
-drop policy if exists clients_select on public.clients;
-create policy clients_select on public.clients
-for select using (public.get_user_role() in ('admin','it','viewer'));
-
-drop policy if exists clients_insert on public.clients;
-create policy clients_insert on public.clients
-for insert with check (public.get_user_role() in ('admin','it'));
-
-drop policy if exists clients_update on public.clients;
-create policy clients_update on public.clients
-for update using (public.get_user_role() in ('admin','it'));
-
-drop policy if exists clients_delete on public.clients;
-create policy clients_delete on public.clients
-for delete using (public.get_user_role() in ('admin','it'));
-
-
--- PURCHASES
-drop policy if exists purchases_select on public.purchases;
-create policy purchases_select on public.purchases
-for select using (public.get_user_role() in ('admin','it','viewer'));
-
-drop policy if exists purchases_insert on public.purchases;
-create policy purchases_insert on public.purchases
-for insert with check (public.get_user_role() in ('admin','it'));
-
-drop policy if exists purchases_delete on public.purchases;
-create policy purchases_delete on public.purchases
-for delete using (public.get_user_role() in ('admin','it'));
-
-
--- SALES
-drop policy if exists sales_select on public.sales;
-create policy sales_select on public.sales
-for select using (public.get_user_role() in ('admin','it','viewer'));
-
-drop policy if exists sales_insert on public.sales;
-create policy sales_insert on public.sales
-for insert with check (public.get_user_role() in ('admin','it'));
-
-drop policy if exists sales_delete on public.sales;
-create policy sales_delete on public.sales
-for delete using (public.get_user_role() in ('admin','it'));
-
-
--- MINUTE POOLS (read-only in app)
-drop policy if exists pools_select on public.minute_pools;
-create policy pools_select on public.minute_pools
-for select using (public.get_user_role() in ('admin','it','viewer'));
-
-
--- SALE ALLOCATIONS (read-only in app)
-drop policy if exists sale_alloc_select on public.sale_allocations;
-create policy sale_alloc_select on public.sale_allocations
-for select using (public.get_user_role() in ('admin','it','viewer'));
-
-
--- ATTACHMENTS
-drop policy if exists attachments_select on public.attachments;
-create policy attachments_select on public.attachments
-for select using (public.get_user_role() in ('admin','it','viewer'));
-
-drop policy if exists attachments_insert on public.attachments;
-create policy attachments_insert on public.attachments
-for insert with check (public.get_user_role() in ('admin','it'));
-
-drop policy if exists attachments_delete on public.attachments;
-create policy attachments_delete on public.attachments
-for delete using (public.get_user_role() in ('admin','it'));
-
+select setup_readonly_policies('minute_pools');
+select setup_readonly_policies('sale_allocations');
 
 -- =========================
--- Storage policies
+-- Seed Data (idempotent)
 -- =========================
--- NOTE: Requires a private bucket named 'lineone-ops' in Supabase Storage.
-set role supabase_storage_admin;
 
-drop policy if exists lineone_read on storage.objects;
-create policy lineone_read
-on storage.objects for select
-using (bucket_id = 'lineone-ops');
+-- Currencies
+insert into public.currencies (code, name) values
+  ('USD','United States Dollar'),
+  ('EUR','Euro'),
+  ('INR','Indian Rupee')
+on conflict (code) do nothing;
 
-drop policy if exists lineone_write on storage.objects;
-create policy lineone_write
-on storage.objects for all
-using (bucket_id = 'lineone-ops' and public.get_user_role() in ('admin','it'))
-with check (bucket_id = 'lineone-ops' and public.get_user_role() in ('admin','it'));
+-- Vendors
+insert into public.vendors (id, name, contact_email, currency_code) values
+  ('a8e7a0e1-2e29-4b31-9f79-28292851536b', 'VOIP International','contact@voip-intl.com','USD'),
+  ('b5e2e3f2-7b9e-4c9b-ae2f-3d8c7b0d2e4f', 'Global Tel','sales@globaltel.com','EUR'),
+  ('c1d2e3f4-5a6b-7c8d-9e0f-a1b2c3d4e5f6', 'Asia Connect','support@asiaconnect.net','INR')
+on conflict (id) do update set name = excluded.name, contact_email = excluded.contact_email, currency_code = excluded.currency_code;
 
-reset role;
+-- Clients
+insert into public.clients (id, name, contact_email, billing_currency_code) values
+  ('b1d2e3f4-5a6b-7c8d-9e0f-a1b2c3d4e5f6', 'Enterprise Connect','billing@enterpriseconnect.com','USD'),
+  ('c2d3e4f5-6b7c-8d9e-0f1a-b2c3d4e5f6a7', 'Innovate Solutions','accounts@innovatesolutions.com','USD'),
+  ('d3e4f5a6-7b8c-9d0e-1f2a-b3c4d5e6f7b8', 'Startup Hub','payments@startuphub.io','INR')
+on conflict (id) do update set name = excluded.name, contact_email = excluded.contact_email, billing_currency_code = excluded.billing_currency_code;
+
+
+-- Purchases (idempotent via unique constraint)
+insert into public.purchases (vendor_id, deal_date, minutes, rate_per_min, currency_code) values
+  ('a8e7a0e1-2e29-4b31-9f79-28292851536b', '2024-07-20', 10000, 0.0100, 'USD'),
+  ('b5e2e3f2-7b9e-4c9b-ae2f-3d8c7b0d2e4f', '2024-07-22', 20000, 0.0095, 'EUR'),
+  ('c1d2e3f4-5a6b-7c8d-9e0f-a1b2c3d4e5f6', '2024-07-25', 50000, 0.7500, 'INR')
+on conflict on constraint purchases_natural_uniq do nothing;
+
+-- Sales (idempotent via unique constraint)
+insert into public.sales (client_id, deal_date, minutes, rate_per_min, currency_code) values
+  ('b1d2e3f4-5a6b-7c8d-9e0f-a1b2c3d4e5f6', '2024-07-26', 5000, 0.0250, 'USD'),
+  ('c2d3e4f5-6b7c-8d9e-0f1a-b2c3d4e5f6a7', '2024-07-27', 12000, 0.0240, 'USD'),
+  ('d3e4f5a6-7b8c-9d0e-1f2a-b3c4d5e6f7b8', '2024-07-28', 30000, 1.8000, 'INR')
+on conflict on constraint sales_natural_uniq do nothing;
+
+-- Optional FX rates (for USD consolidation in views)
+insert into public.fx_rates (rate_date, from_code, to_code, rate) values
+  ('2024-07-20','EUR','USD',1.10),
+  ('2024-07-22','EUR','USD',1.11),
+  ('2024-07-25','EUR','USD',1.09),
+  ('2024-07-20','INR','USD',0.012),
+  ('2024-07-25','INR','USD',0.012)
+on conflict (rate_date, from_code, to_code) do update set rate = excluded.rate;
